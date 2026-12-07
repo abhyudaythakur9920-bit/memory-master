@@ -1,0 +1,790 @@
+const currentYear = new Date().getFullYear();
+const ORIENTAL_SYMBOLS = ['\u{1F409}', '\u{1F38B}', '\u{1F3EE}', '\u{1F3EF}', '\u{1F338}', '\u26E9\uFE0F', '\u{1F343}', '\u{1F432}', '\u{1F3FA}', '\u262F', '\u{1F405}', '\u{1F319}', '\u{1FAB6}', '\u{1F342}', '\u{1F38D}', '\u2B50', '\u{1FAB7}', '\u{1F9E7}', '\u{1FAAD}', '\u{1F99A}'];
+const SESSION_LIMIT = 6;
+
+function getDefaultStats() {
+    return { totalGames: 0, totalWins: 0, timeWins: 0, freeWins: 0, bestComboEver: 0, perfectGame: false, currentStreak: 0, bestStreak: 0, bestScore: 0, fastestClear: null, averageScore: 0 };
+}
+
+function getDefaultSessions() { return []; }
+
+function getDefaultLeaderboard() { return []; }
+
+let currentUser = JSON.parse(localStorage.getItem('memory_currentUser')) || null;
+let users = JSON.parse(localStorage.getItem('memory_users')) || [];
+let modalIsLogin = true;
+let selectedPreviewSeconds = Number(localStorage.getItem('memory_previewSeconds') || 0);
+if (![0, 3, 5].includes(selectedPreviewSeconds)) selectedPreviewSeconds = 0;
+
+let playerStats = JSON.parse(localStorage.getItem('memoryStats')) || getDefaultStats();
+let unlockedBadges = JSON.parse(localStorage.getItem('unlockedBadges')) || [];
+let sessionHistory = JSON.parse(localStorage.getItem('memorySessionHistory')) || getDefaultSessions();
+let leaderboard = JSON.parse(localStorage.getItem('memoryLeaderboard')) || getDefaultLeaderboard();
+
+const BADGES = [
+    { id: 'bronze', name: 'Bronze Disciple', condition: () => playerStats.totalWins >= 1, target: 1, current: () => playerStats.totalWins },
+    { id: 'silver', name: 'Silver Master', condition: () => playerStats.totalWins >= 3, target: 3, current: () => playerStats.totalWins },
+    { id: 'gold', name: 'Golden Dragon', condition: () => playerStats.totalWins >= 6, target: 6, current: () => playerStats.totalWins },
+    { id: 'timeLord', name: 'Time Lord', condition: () => playerStats.timeWins >= 2, target: 2, current: () => playerStats.timeWins },
+    { id: 'comboKing', name: 'Combo King', condition: () => (playerStats.bestComboEver || 0) >= 8, target: 8, current: () => playerStats.bestComboEver || 0 },
+    { id: 'perfect', name: 'Perfect Soul', condition: () => playerStats.perfectGame === true, target: 1, current: () => playerStats.perfectGame ? 1 : 0 }
+];
+
+let currentGame = {
+    active: false, mode: null, difficulty: null, cards: [], flippedIndices: [], matchedIndices: [],
+    moves: 0, lockBoard: false, timer: null, timeLeft: null, score: 0, totalPairs: 0, playerName: '',
+    startTime: null, combo: 0, maxComboThisGame: 0, perfectGameFlag: true, rows: 0, cols: 0,
+    paused: false, pauseStartedAt: null, pausedDuration: 0, previewing: false, previewSeconds: 0, previewCountdown: 0, previewTimer: null
+};
+
+let selectedMode = null;
+let selectedDiffOrTime = null;
+
+function saveUsers() { localStorage.setItem('memory_users', JSON.stringify(users)); }
+function saveCurrentUser() { localStorage.setItem('memory_currentUser', JSON.stringify(currentUser)); }
+
+function persistScope() {
+    if (currentUser) {
+        const idx = users.findIndex(u => u.username === currentUser.username);
+        if (idx >= 0) {
+            users[idx] = { ...currentUser, stats: { ...playerStats }, badges: [...unlockedBadges], sessionHistory: [...sessionHistory], leaderboard: [...leaderboard] };
+            saveUsers();
+            saveCurrentUser();
+        }
+    } else {
+        localStorage.setItem('memory_guestStats', JSON.stringify(playerStats));
+        localStorage.setItem('memory_guestBadges', JSON.stringify(unlockedBadges));
+        localStorage.setItem('memory_guestSessionHistory', JSON.stringify(sessionHistory));
+        localStorage.setItem('memory_guestLeaderboard', JSON.stringify(leaderboard));
+    }
+}
+
+function saveStats() { localStorage.setItem('memoryStats', JSON.stringify(playerStats)); persistScope(); }
+function saveBadges() { localStorage.setItem('unlockedBadges', JSON.stringify(unlockedBadges)); persistScope(); }
+function saveSessionHistory() { localStorage.setItem('memorySessionHistory', JSON.stringify(sessionHistory)); persistScope(); }
+function saveLeaderboard() { localStorage.setItem('memoryLeaderboard', JSON.stringify(leaderboard)); persistScope(); }
+
+function loadScopeState() {
+    if (currentUser) {
+        const matchedUser = users.find(u => u.username === currentUser.username);
+        if (matchedUser) {
+            currentUser = matchedUser;
+            playerStats = { ...getDefaultStats(), ...(matchedUser.stats || {}) };
+            unlockedBadges = [...(matchedUser.badges || [])];
+            sessionHistory = [...(matchedUser.sessionHistory || [])];
+            leaderboard = [...(matchedUser.leaderboard || [])];
+            localStorage.setItem('memoryStats', JSON.stringify(playerStats));
+            localStorage.setItem('unlockedBadges', JSON.stringify(unlockedBadges));
+            localStorage.setItem('memorySessionHistory', JSON.stringify(sessionHistory));
+            localStorage.setItem('memoryLeaderboard', JSON.stringify(leaderboard));
+            return;
+        }
+    }
+    playerStats = { ...getDefaultStats(), ...(JSON.parse(localStorage.getItem('memory_guestStats')) || JSON.parse(localStorage.getItem('memoryStats')) || {}) };
+    unlockedBadges = JSON.parse(localStorage.getItem('memory_guestBadges')) || JSON.parse(localStorage.getItem('unlockedBadges')) || [];
+    sessionHistory = JSON.parse(localStorage.getItem('memory_guestSessionHistory')) || JSON.parse(localStorage.getItem('memorySessionHistory')) || getDefaultSessions();
+    leaderboard = JSON.parse(localStorage.getItem('memory_guestLeaderboard')) || JSON.parse(localStorage.getItem('memoryLeaderboard')) || getDefaultLeaderboard();
+    localStorage.setItem('memoryStats', JSON.stringify(playerStats));
+    localStorage.setItem('unlockedBadges', JSON.stringify(unlockedBadges));
+    localStorage.setItem('memorySessionHistory', JSON.stringify(sessionHistory));
+    localStorage.setItem('memoryLeaderboard', JSON.stringify(leaderboard));
+}
+
+function createToast(title, message, type = '') {
+    const toast = document.createElement('div');
+    toast.className = `toast${type ? ` ${type}` : ''}`;
+    toast.innerHTML = `<div class="toast-title">${title}</div><div class="toast-copy">${message}</div>`;
+    document.getElementById('toastStack').appendChild(toast);
+    setTimeout(() => toast.remove(), 3800);
+}
+
+function openDialog({ title, message, actions }) {
+    document.getElementById('dialogTitle').textContent = title;
+    document.getElementById('dialogMessage').textContent = message;
+    const actionWrap = document.getElementById('dialogActions');
+    actionWrap.innerHTML = '';
+    actions.forEach(action => {
+        const button = document.createElement('button');
+        button.className = `dialog-btn${action.secondary ? ' secondary' : ''}`;
+        button.textContent = action.label;
+        button.addEventListener('click', () => { closeDialog(); action.onClick(); });
+        actionWrap.appendChild(button);
+    });
+    document.getElementById('dialogOverlay').classList.add('open');
+}
+
+function closeDialog() { document.getElementById('dialogOverlay').classList.remove('open'); }
+
+function showConfirm(title, message, onConfirm) {
+    openDialog({
+        title, message,
+        actions: [
+            { label: 'Confirm', onClick: onConfirm },
+            { label: 'Cancel', secondary: true, onClick: () => { } }
+        ]
+    });
+}
+
+function openOverlay(id) { document.getElementById(id).classList.add('open'); }
+function closeOverlay(id) { document.getElementById(id).classList.remove('open'); }
+function applyTheme() { localStorage.setItem('memory_theme', 'lantern-hall'); }
+
+function renderAuthButton() {
+    const container = document.getElementById('authSection');
+    if (currentUser) {
+        container.innerHTML = `<div class="user-display"><div class="user-avatar">${currentUser.username.charAt(0).toUpperCase()}</div><span>${currentUser.username}</span><button class="logout-btn" onclick="logout()"><i class="fas fa-sign-out-alt"></i></button></div>`;
+        document.getElementById('profilePlayerName').textContent = currentUser.username;
+    } else {
+        container.innerHTML = `<button class="login-btn-nav" onclick="openLoginModal()"><i class="fas fa-user"></i> Login / Sign Up</button>`;
+        document.getElementById('profilePlayerName').textContent = 'Guest';
+    }
+}
+
+function openLoginModal() {
+    modalIsLogin = true;
+    document.getElementById('modalTitle').innerText = 'Login';
+    document.getElementById('modalActionBtn').innerHTML = '<i class="fas fa-right-to-bracket"></i> Login';
+    document.getElementById('switchMode').innerHTML = 'Don\'t have an account? Sign Up';
+    openOverlay('loginModal');
+}
+
+function closeLoginModal() { closeOverlay('loginModal'); }
+
+document.getElementById('switchMode').addEventListener('click', () => {
+    modalIsLogin = !modalIsLogin;
+    document.getElementById('modalTitle').innerText = modalIsLogin ? 'Login' : 'Sign Up';
+    document.getElementById('modalActionBtn').innerHTML = modalIsLogin
+        ? '<i class="fas fa-right-to-bracket"></i> Login'
+        : '<i class="fas fa-user-plus"></i> Sign Up';
+    document.getElementById('switchMode').innerHTML = modalIsLogin
+        ? 'Don\'t have an account? Sign Up'
+        : 'Already have an account? Login';
+});
+
+document.getElementById('modalActionBtn').addEventListener('click', () => {
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value.trim();
+
+    if (!username || !password) {
+        createToast('Missing details', 'Please fill in both username and password.', 'error');
+        return;
+    }
+
+    if (modalIsLogin) {
+        const user = users.find(item => item.username === username && item.password === password);
+        if (user) {
+            currentUser = user;
+            saveCurrentUser();
+            loadScopeState();
+            renderAuthButton();
+            renderProfile();
+            closeLoginModal();
+            createToast('Welcome back', `Logged in as ${username}.`);
+        } else {
+            createToast('Login failed', 'The username or password does not match.', 'error');
+        }
+        return;
+    }
+
+    if (users.find(item => item.username === username)) {
+        createToast('Username exists', 'Please choose a different username.', 'error');
+        return;
+    }
+
+    users.push({ username, password, stats: getDefaultStats(), badges: [], sessionHistory: [], leaderboard: [] });
+    saveUsers();
+    createToast('Account created', 'Your account was created. You can now log in.');
+});
+
+function logout() {
+    currentUser = null;
+    localStorage.removeItem('memory_currentUser');
+    loadScopeState();
+    renderAuthButton();
+    renderProfile();
+    createToast('Logged out', 'You are now using the site as a guest.');
+}
+
+function showUnlockNotification(message) { createToast('Achievement unlocked', message); }
+
+function checkAndUnlockBadges() {
+    let newUnlocks = false;
+    BADGES.forEach(badge => {
+        if (!unlockedBadges.includes(badge.id) && badge.condition()) {
+            unlockedBadges.push(badge.id);
+            newUnlocks = true;
+            showUnlockNotification(badge.name);
+        }
+    });
+    if (newUnlocks) { saveBadges(); renderProfile(); }
+}
+
+function renderProfile() {
+    const statsGrid = document.getElementById('profileStatsGrid');
+    statsGrid.innerHTML = [
+        { icon: 'fa-trophy', value: playerStats.totalWins, label: 'Total Wins' },
+        { icon: 'fa-clock', value: playerStats.timeWins, label: 'Time Wins' },
+        { icon: 'fa-fire', value: playerStats.bestComboEver || 0, label: 'Best Combo' }
+    ].map(({ icon, value, label }) =>
+        `<div class="profile-stat-card"><i class="fas ${icon}"></i><div class="profile-stat-value">${value}</div><div>${label}</div></div>`
+    ).join('');
+
+    document.getElementById('badgeList').innerHTML = BADGES.map(badge => {
+        const unlocked = unlockedBadges.includes(badge.id);
+        return `<div class="badge ${unlocked ? '' : 'locked'}"><i class="fas ${unlocked ? 'fa-check-circle' : 'fa-lock'}"></i> ${badge.name}</div>`;
+    }).join('');
+
+    const nextBadge = BADGES.find(badge => !unlockedBadges.includes(badge.id));
+    if (nextBadge) {
+        const current = nextBadge.current();
+        const target = nextBadge.target;
+        const percent = Math.min(100, (current / target) * 100);
+        document.getElementById('nextBadgeName').innerHTML = `<i class="fas fa-flag-checkered"></i> ${nextBadge.name}`;
+        document.getElementById('nextBadgeProgress').style.width = `${percent}%`;
+        document.getElementById('nextBadgeRequirement').textContent = `Progress: ${current}/${target}`;
+    } else {
+        document.getElementById('nextBadgeName').innerHTML = '<i class="fas fa-crown"></i> Memory Grandmaster';
+        document.getElementById('nextBadgeProgress').style.width = '100%';
+        document.getElementById('nextBadgeRequirement').textContent = 'All badges unlocked.';
+    }
+}
+
+function updateStreakAfterWin() {
+    playerStats.currentStreak = (playerStats.currentStreak || 0) + 1;
+    if (playerStats.currentStreak > (playerStats.bestStreak || 0)) {
+        playerStats.bestStreak = playerStats.currentStreak;
+        showUnlockNotification(`New record: ${playerStats.currentStreak} win streak`);
+    }
+    saveStats();
+    renderProfile();
+}
+
+function resetProgress() {
+    showConfirm('Reset progress', 'This will clear your wins, streaks, badges, and score records for this browser.', () => {
+        playerStats = {
+            totalGames: 0, totalWins: 0, timeWins: 0, freeWins: 0, bestComboEver: 0, perfectGame: false,
+            currentStreak: 0, bestStreak: 0, bestScore: 0, fastestClear: null, averageScore: 0
+        };
+        unlockedBadges = [];
+        saveStats(); saveBadges();
+        sessionHistory = getDefaultSessions(); saveSessionHistory();
+        leaderboard = getDefaultLeaderboard(); saveLeaderboard();
+        renderProfile();
+        createToast('Progress cleared', 'Your local progress has been reset.');
+    });
+}
+
+function pushSessionHistory(entry) { sessionHistory.unshift(entry); sessionHistory = sessionHistory.slice(0, SESSION_LIMIT); saveSessionHistory(); }
+
+function pushLeaderboard(entry) {
+    leaderboard.push(entry);
+    leaderboard.sort((left, right) => {
+        if (right.score !== left.score) return right.score - left.score;
+        if (left.moves !== right.moves) return left.moves - right.moves;
+        return right.maxCombo - left.maxCombo;
+    });
+    leaderboard = leaderboard.slice(0, 8);
+    saveLeaderboard();
+}
+
+function getGridSize(diff) {
+    if (diff === 'easy') return { rows: 3, cols: 4 };
+    if (diff === 'normal') return { rows: 4, cols: 4 };
+    if (diff === 'hard') return { rows: 6, cols: 6 };
+    return { rows: 4, cols: 4 };
+}
+
+function generateDeck(rows, cols) {
+    const pairCount = (rows * cols) / 2;
+    const pool = ORIENTAL_SYMBOLS.slice(0, pairCount);
+    const deck = [...pool, ...pool];
+    for (let i = deck.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+    }
+    return deck;
+}
+
+function calculateScoreBreakdown(moves, totalPairs, timeLeft, combo) {
+    const base = Math.max(80, 800 - moves * 3) + totalPairs * 8;
+    const timeBonus = currentGame.mode === 'time' && timeLeft ? timeLeft * 3 : 0;
+    const comboBonus = combo * 25;
+    return { base, timeBonus, comboBonus, total: base + timeBonus + comboBonus };
+}
+
+function renderBoard() {
+    const boardDiv = document.getElementById('gameBoard');
+    boardDiv.innerHTML = '';
+    currentGame.cards.forEach((card, idx) => {
+        const isMatched = currentGame.matchedIndices.includes(idx);
+        const isFlipped = currentGame.previewing || currentGame.flippedIndices.includes(idx);
+        const button = document.createElement('button');
+        button.className = `card-item${isMatched ? ' matched' : ''}${isFlipped ? ' flipped' : ''}`;
+        button.setAttribute('aria-label', `${isMatched || isFlipped ? `Card ${card}` : 'Hidden card'}`);
+        button.setAttribute('data-card-index', idx);
+        button.innerHTML = `<div class="card-item-inner">
+      <div class="card-face card-front">MM</div>
+      <div class="card-face card-back">${card}</div>
+    </div>`;
+        button.addEventListener('click', (event) => onCardClick(idx, event));
+        boardDiv.appendChild(button);
+    });
+}
+
+function updateBoardStatus() {
+    if (currentGame.previewing) {
+        document.getElementById('boardStatus').innerHTML = `<i class="fas fa-eye"></i> Board reveal: ${currentGame.previewCountdown}s remaining.`;
+        return;
+    }
+    if (currentGame.paused) {
+        document.getElementById('boardStatus').innerHTML = `<i class="fas fa-pause-circle"></i> Game paused. Resume when ready.`;
+        return;
+    }
+    const remainingPairs = currentGame.totalPairs - (currentGame.matchedIndices.length / 2);
+    const message = currentGame.combo >= 3
+        ? `Combo running at ${currentGame.combo}x. Stay precise.`
+        : `${remainingPairs} pair${remainingPairs === 1 ? '' : 's'} remaining.`;
+    document.getElementById('boardStatus').innerHTML = `<i class="fas fa-diamond"></i> ${message}`;
+}
+
+function updateUI() {
+    document.getElementById('moveCount').textContent = currentGame.moves;
+    document.getElementById('matchCount').textContent = currentGame.matchedIndices.length / 2;
+    document.getElementById('totalPairs').textContent = currentGame.totalPairs;
+    document.getElementById('scoreValue').textContent = currentGame.score;
+    document.getElementById('comboDisplay').innerHTML = `<i class="fas fa-fire"></i> Combo: ${currentGame.combo}x`;
+    document.getElementById('modeLabel').textContent = currentGame.mode === 'time' ? `Time ${currentGame.timeLeft || currentGame.difficulty}s` : `Free Style ${currentGame.rows}x${currentGame.cols}`;
+    document.getElementById('pauseGameBtn').innerHTML = currentGame.paused ? '<i class="fas fa-play"></i> Resume' : '<i class="fas fa-pause"></i> Pause';
+    document.getElementById('pauseGameBtn').disabled = currentGame.previewing;
+
+    if (currentGame.mode === 'time' && currentGame.timeLeft !== null) {
+        const timeSpan = document.getElementById('timeValue');
+        timeSpan.textContent = currentGame.timeLeft;
+        timeSpan.classList.toggle('timer-warning', currentGame.timeLeft <= 5);
+    } else if (currentGame.mode === 'freestyle' && currentGame.startTime) {
+        const activeNow = currentGame.paused && currentGame.pauseStartedAt ? currentGame.pauseStartedAt : Date.now();
+        const elapsed = Math.floor((activeNow - currentGame.startTime - currentGame.pausedDuration) / 1000);
+        document.getElementById('timeValue').textContent = elapsed;
+    } else {
+        document.getElementById('timeValue').textContent = 0;
+    }
+    updateBoardStatus();
+}
+
+function showComboPopup(comboLevel, x, y) {
+    if (comboLevel < 3) return;
+    const texts = { 3: '3x Combo', 5: 'Dragon Strike', 7: 'Legendary', 10: 'Memory God' };
+    const popup = document.createElement('div');
+    popup.className = 'combo-popup';
+    popup.textContent = texts[comboLevel] || `${comboLevel}x Combo`;
+    popup.style.left = `${x || window.innerWidth / 2}px`;
+        popup.style.top = `${y || window.innerHeight / 2}px`;
+        popup.style.color = comboLevel >= 7 ? '#ffd78f' : '#95dfc3';
+        document.body.appendChild(popup);
+        setTimeout(() => popup.remove(), 800);
+    }
+
+    function recalculateScore() {
+        currentGame.score = calculateScoreBreakdown(currentGame.moves, currentGame.totalPairs, currentGame.timeLeft, currentGame.combo).total;
+    }
+
+function clearPreviewTimer() {
+    if (currentGame.previewTimer) { clearInterval(currentGame.previewTimer); currentGame.previewTimer = null; }
+}
+
+function startFreestyleTicker() {
+    stopTimer();
+    currentGame.timer = setInterval(() => {
+        if (currentGame.active && currentGame.mode === 'freestyle' && !currentGame.paused) updateUI();
+    }, 500);
+}
+
+function startTimeCountdown() {
+    stopTimer();
+    currentGame.timer = setInterval(() => {
+        if (!currentGame.active || currentGame.paused) return;
+        if (currentGame.timeLeft <= 1) { stopTimer(); endGame(false); }
+        else { currentGame.timeLeft -= 1; recalculateScore(); updateUI(); }
+    }, 1000);
+}
+
+function beginPlayableRound() {
+    currentGame.previewing = false;
+    currentGame.previewCountdown = 0;
+    currentGame.lockBoard = false;
+    currentGame.active = true;
+    clearPreviewTimer();
+    if (currentGame.mode === 'time') startTimeCountdown();
+    renderBoard();
+    updateUI();
+}
+
+function startPreviewReveal() {
+    if (!currentGame.previewSeconds) { beginPlayableRound(); return; }
+    currentGame.previewing = true;
+    currentGame.active = false;
+    currentGame.lockBoard = true;
+    currentGame.previewCountdown = currentGame.previewSeconds;
+    renderBoard();
+    updateUI();
+    clearPreviewTimer();
+    currentGame.previewTimer = setInterval(() => {
+        currentGame.previewCountdown -= 1;
+        if (currentGame.previewCountdown <= 0) beginPlayableRound();
+        else updateUI();
+    }, 1000);
+}
+
+function pauseGame() {
+    if (!currentGame.active || currentGame.paused || currentGame.previewing) return;
+    currentGame.paused = true;
+    currentGame.pauseStartedAt = Date.now();
+    currentGame.active = false;
+    stopTimer();
+    updateUI();
+    openOverlay('pauseOverlay');
+}
+
+function resumeGame() {
+    if (!currentGame.paused) return;
+    currentGame.pausedDuration += Date.now() - currentGame.pauseStartedAt;
+    currentGame.pauseStartedAt = null;
+    currentGame.paused = false;
+    currentGame.active = true;
+    if (currentGame.mode === 'time') startTimeCountdown();
+    else if (currentGame.startTime) startFreestyleTicker();
+    closeOverlay('pauseOverlay');
+    updateUI();
+}
+
+function applyComboReward(isMatch, eventX, eventY) {
+    if (isMatch) {
+        currentGame.combo = Math.min(currentGame.combo + 1, 12);
+        currentGame.maxComboThisGame = Math.max(currentGame.maxComboThisGame, currentGame.combo);
+        showComboPopup(currentGame.combo, eventX, eventY);
+    } else {
+        if (currentGame.combo >= 3) showComboPopup(currentGame.combo, eventX, eventY);
+        currentGame.combo = 0;
+    }
+    recalculateScore();
+    updateUI();
+}
+
+async function onCardClick(idx, event) {
+    if (!currentGame.active || currentGame.lockBoard) return;
+    if (currentGame.matchedIndices.includes(idx) || currentGame.flippedIndices.includes(idx)) return;
+    if (currentGame.flippedIndices.length === 2) return;
+
+    if (currentGame.mode === 'freestyle' && currentGame.moves === 0 && !currentGame.startTime) {
+        currentGame.startTime = Date.now();
+        startFreestyleTicker();
+    }
+
+    currentGame.flippedIndices.push(idx);
+    renderBoard();
+
+    if (currentGame.flippedIndices.length === 2) {
+        currentGame.lockBoard = true;
+        currentGame.moves += 1;
+        const [first, second] = currentGame.flippedIndices;
+        if (currentGame.cards[first] === currentGame.cards[second]) {
+            currentGame.matchedIndices.push(first, second);
+            currentGame.flippedIndices = [];
+            currentGame.lockBoard = false;
+            applyComboReward(true, event.clientX, event.clientY);
+            renderBoard();
+            if ((currentGame.matchedIndices.length / 2) === currentGame.totalPairs) endGame(true);
+        } else {
+            currentGame.perfectGameFlag = false;
+            applyComboReward(false, event.clientX, event.clientY);
+            setTimeout(() => {
+                currentGame.flippedIndices = [];
+                currentGame.lockBoard = false;
+                renderBoard();
+                updateUI();
+            }, 700);
+        }
+        updateUI();
+    }
+}
+
+function stopTimer() {
+    if (currentGame.timer) { clearInterval(currentGame.timer); currentGame.timer = null; }
+}
+
+function getRank(score) {
+    if (score >= 900) return 'S-Rank Dragon Master';
+    if (score >= 700) return 'A-Rank Warrior';
+    if (score >= 520) return 'B-Rank Disciple';
+    if (score >= 360) return 'C-Rank Student';
+    return 'D-Rank Novice';
+}
+
+function renderResult({ isVictory, accuracy, elapsed }) {
+    const breakdown = calculateScoreBreakdown(currentGame.moves, currentGame.totalPairs, currentGame.timeLeft, currentGame.maxComboThisGame);
+    document.getElementById('scoreBase').textContent = breakdown.base;
+    document.getElementById('scoreTimeBonus').textContent = breakdown.timeBonus;
+    document.getElementById('scoreComboBonus').textContent = breakdown.comboBonus;
+    document.getElementById('scoreFinal').textContent = currentGame.score;
+
+    if (isVictory) {
+        const rank = getRank(currentGame.score);
+        document.getElementById('resultTitle').textContent = 'Victory';
+        document.getElementById('resultRank').textContent = rank;
+        document.getElementById('resultMessage').innerHTML = `<strong>${currentGame.playerName}</strong> completed the board with ${currentGame.moves} moves and ${accuracy}% completion accuracy. ${currentGame.perfectGameFlag ? 'This was a perfect session with no mismatches.' : 'A few misses, but still a clean finish.'}`;
+        document.getElementById('resultStats').innerHTML = `
+      <div class="result-stat"><div class="result-stat-label">Moves</div><div class="result-stat-value">${currentGame.moves}</div></div>
+      <div class="result-stat"><div class="result-stat-label">Max Combo</div><div class="result-stat-value">${currentGame.maxComboThisGame}x</div></div>
+      <div class="result-stat"><div class="result-stat-label">Accuracy</div><div class="result-stat-value">${accuracy}%</div></div>
+      <div class="result-stat"><div class="result-stat-label">Clear Time</div><div class="result-stat-value">${elapsed}s</div></div>`;
+    } else {
+        document.getElementById('resultTitle').textContent = 'Time\'s Up';
+        document.getElementById('resultRank').textContent = 'Try Again';
+        document.getElementById('resultMessage').innerHTML = `<strong>${currentGame.playerName}</strong> matched ${currentGame.matchedIndices.length / 2} of ${currentGame.totalPairs} pairs before the timer ended.`;
+        document.getElementById('resultStats').innerHTML = `
+      <div class="result-stat"><div class="result-stat-label">Pairs Matched</div><div class="result-stat-value">${currentGame.matchedIndices.length / 2}</div></div>
+      <div class="result-stat"><div class="result-stat-label">Moves</div><div class="result-stat-value">${currentGame.moves}</div></div>
+      <div class="result-stat"><div class="result-stat-label">Best Combo</div><div class="result-stat-value">${currentGame.maxComboThisGame}x</div></div>
+      <div class="result-stat"><div class="result-stat-label">Final Score</div><div class="result-stat-value">${currentGame.score}</div></div>`;
+    }
+}
+
+function endGame(isVictory) {
+    if (!currentGame.active && !currentGame.paused) return;
+    currentGame.active = false;
+    currentGame.paused = false;
+    stopTimer();
+    clearPreviewTimer();
+
+    const elapsed = currentGame.mode === 'freestyle'
+        ? (currentGame.startTime ? Math.max(0, Math.floor((Date.now() - currentGame.startTime - currentGame.pausedDuration) / 1000)) : 0)
+        : parseInt(currentGame.difficulty, 10) - (currentGame.timeLeft || 0);
+    const accuracy = Math.round((currentGame.matchedIndices.length / 2 / currentGame.totalPairs) * 100);
+
+    playerStats.totalGames = (playerStats.totalGames || 0) + 1;
+    playerStats.averageScore = Math.round((((playerStats.averageScore || 0) * ((playerStats.totalGames || 1) - 1)) + currentGame.score) / (playerStats.totalGames || 1));
+
+    if (isVictory) {
+        playerStats.totalWins += 1;
+        if (currentGame.mode === 'time') playerStats.timeWins += 1;
+        if (currentGame.mode === 'freestyle') playerStats.freeWins += 1;
+        playerStats.bestComboEver = Math.max(playerStats.bestComboEver || 0, currentGame.maxComboThisGame);
+        playerStats.bestScore = Math.max(playerStats.bestScore || 0, currentGame.score);
+        if (currentGame.mode === 'freestyle') playerStats.fastestClear = playerStats.fastestClear === null ? elapsed : Math.min(playerStats.fastestClear, elapsed);
+        if (currentGame.perfectGameFlag && (currentGame.matchedIndices.length / 2) === currentGame.totalPairs) playerStats.perfectGame = true;
+        updateStreakAfterWin();
+        saveStats();
+        checkAndUnlockBadges();
+    } else {
+        playerStats.currentStreak = 0;
+        saveStats();
+        renderProfile();
+    }
+
+    pushSessionHistory({
+        playerName: currentGame.playerName,
+        modeLabel: currentGame.mode === 'time' ? `Time Crusher | ${currentGame.difficulty}s` : `Free Style | ${currentGame.rows}x${currentGame.cols}`,
+        score: currentGame.score, moves: currentGame.moves, maxCombo: currentGame.maxComboThisGame,
+        result: isVictory ? 'Win' : 'Time Up',
+        dateLabel: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    });
+    pushLeaderboard({
+        playerName: currentGame.playerName,
+        modeLabel: currentGame.mode === 'time' ? `Time Crusher | ${currentGame.difficulty}s` : `Free Style | ${currentGame.rows}x${currentGame.cols}`,
+        score: currentGame.score, moves: currentGame.moves, maxCombo: currentGame.maxComboThisGame,
+        dateLabel: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    });
+    renderProfile();
+    renderResult({ isVictory, accuracy, elapsed });
+    openOverlay('resultOverlay');
+}
+
+function initGame(mode, diffVal, playerName) {
+    stopTimer();
+    clearPreviewTimer();
+    let rows, cols, timeLimit = null;
+
+    if (mode === 'freestyle') {
+        const grid = getGridSize(diffVal);
+        rows = grid.rows;
+        cols = grid.cols;
+    } else {
+        timeLimit = parseInt(diffVal, 10);
+        rows = 4; cols = 4;
+    }
+
+    currentGame = {
+        active: false, mode, difficulty: diffVal,
+        cards: generateDeck(rows, cols),
+        flippedIndices: [], matchedIndices: [], moves: 0, lockBoard: false, timer: null,
+        timeLeft: timeLimit, score: 0, totalPairs: (rows * cols) / 2, playerName,
+        startTime: mode === 'freestyle' ? null : Date.now(),
+        combo: 0, maxComboThisGame: 0, perfectGameFlag: true, rows, cols,
+        paused: false, pauseStartedAt: null, pausedDuration: 0,
+        previewing: false, previewSeconds: selectedPreviewSeconds, previewCountdown: 0, previewTimer: null
+    };
+
+    const boardDiv = document.getElementById('gameBoard');
+    boardDiv.style.gridTemplateColumns = `repeat(${cols}, ${(rows >= 6 || cols >= 6) ? '72px' : (cols >= 4 ? '100px' : '110px')})`;
+renderBoard();
+updateUI();
+document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
+document.getElementById('gameArea').classList.add('active');
+closeResponsiveNav();
+if (mode === 'time') currentGame.timeLeft = timeLimit;
+startPreviewReveal();
+}
+
+function updateSelectionUI() {
+    document.querySelectorAll('.mode-card').forEach(card => card.classList.remove('selected-mode'));
+    if (selectedMode) {
+        const currentCard = Array.from(document.querySelectorAll('.mode-card')).find(card => card.dataset.mode === selectedMode);
+        if (currentCard) currentCard.classList.add('selected-mode');
+    }
+    document.querySelectorAll('.difficulty-btn').forEach(btn => btn.classList.remove('active'));
+    if (selectedDiffOrTime) {
+        const activeBtn = Array.from(document.querySelectorAll('.difficulty-btn')).find(btn =>
+            (btn.dataset.diff && btn.dataset.diff === selectedDiffOrTime) || (btn.dataset.time && btn.dataset.time === selectedDiffOrTime));
+        if (activeBtn) activeBtn.classList.add('active');
+    }
+    document.querySelectorAll('.preview-btn').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.preview) === selectedPreviewSeconds);
+    });
+}
+
+document.querySelectorAll('.mode-card').forEach(card => {
+    card.addEventListener('click', (event) => {
+        if (event.target.classList.contains('difficulty-btn')) return;
+        selectedMode = card.dataset.mode;
+        updateSelectionUI();
+    });
+    card.querySelectorAll('.difficulty-btn').forEach(btn => {
+        btn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            selectedMode = card.dataset.mode;
+            if (btn.dataset.diff) selectedDiffOrTime = btn.dataset.diff;
+            if (btn.dataset.time) selectedDiffOrTime = btn.dataset.time;
+            updateSelectionUI();
+        });
+    });
+});
+
+document.querySelectorAll('.preview-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        selectedPreviewSeconds = Number(btn.dataset.preview);
+        localStorage.setItem('memory_previewSeconds', String(selectedPreviewSeconds));
+        updateSelectionUI();
+    });
+});
+
+document.getElementById('startGameBtn').addEventListener('click', () => {
+    if (!selectedMode) { createToast('Choose a mode', 'Select either Free Style or Time Crusher before starting.', 'error'); return; }
+    if (!selectedDiffOrTime) { createToast('Choose a setting', 'Pick a board difficulty or time limit to continue.', 'error'); return; }
+    openOverlay('setupOverlay');
+});
+
+document.getElementById('confirmStartBtn').addEventListener('click', () => {
+    let name = document.getElementById('playerNameInput').value.trim();
+    if (!name) name = currentUser?.username || 'Champion';
+    document.getElementById('profilePlayerName').textContent = name;
+    closeSetup();
+    initGame(selectedMode, selectedDiffOrTime, name);
+});
+
+function closeSetup() { closeOverlay('setupOverlay'); }
+
+document.getElementById('pauseGameBtn').addEventListener('click', () => {
+    if (currentGame.paused) resumeGame(); else pauseGame();
+});
+document.getElementById('resumeGameBtn').addEventListener('click', () => resumeGame());
+document.getElementById('pauseMenuBtn').addEventListener('click', () => {
+    closeOverlay('pauseOverlay');
+    stopTimer(); clearPreviewTimer();
+    currentGame.active = false; currentGame.paused = false;
+    showPage('modes');
+});
+document.getElementById('exitGameBtn').addEventListener('click', () => {
+    if (!currentGame.active && !currentGame.previewing && !currentGame.paused) { showPage('modes'); return; }
+    showConfirm('Exit current game', 'Your active session will end and this board will be cleared.', () => {
+        stopTimer(); clearPreviewTimer();
+        currentGame.active = false; currentGame.paused = false;
+        showPage('modes');
+    });
+});
+document.getElementById('playAgainBtn').addEventListener('click', () => {
+    closeOverlay('resultOverlay');
+    if (selectedMode && selectedDiffOrTime) initGame(selectedMode, selectedDiffOrTime, currentGame.playerName || currentUser?.username || 'Champion');
+    else showPage('modes');
+});
+document.getElementById('menuBtn').addEventListener('click', () => { closeOverlay('resultOverlay'); showPage('modes'); });
+document.getElementById('startJourneyBtn').addEventListener('click', () => showPage('rules'));
+document.getElementById('rulesToModesBtn').addEventListener('click', () => showPage('modes'));
+document.getElementById('learnMoreBtn').addEventListener('click', () => showPage('about'));
+document.getElementById('openGuideBtn').addEventListener('click', () => openOverlay('guideOverlay'));
+document.getElementById('guideStartBtn').addEventListener('click', () => { closeOverlay('guideOverlay'); showPage('modes'); });
+
+function closeResponsiveNav() { document.getElementById('navLinks').classList.remove('open'); }
+
+function showPage(pageId) {
+    document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
+    document.getElementById(pageId).classList.add('active');
+    document.querySelectorAll('.nav-link').forEach(link => link.classList.remove('active'));
+    const activeLink = document.querySelector(`[data-page="${pageId}"]`);
+    if (activeLink) activeLink.classList.add('active');
+    if (pageId !== 'gameArea') {
+        if (currentGame.timer) stopTimer();
+        clearPreviewTimer();
+        currentGame.active = false;
+        currentGame.paused = false;
+        closeOverlay('pauseOverlay');
+    }
+    if (pageId === 'profile') renderProfile();
+    closeResponsiveNav();
+}
+
+document.querySelectorAll('.nav-link').forEach(link => {
+    link.addEventListener('click', (event) => { event.preventDefault(); showPage(link.dataset.page); });
+});
+document.getElementById('navToggle').addEventListener('click', () => {
+    document.getElementById('navLinks').classList.toggle('open');
+});
+
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+        closeLoginModal(); closeSetup(); closeOverlay('resultOverlay'); closeDialog(); closeResponsiveNav();
+    }
+    if (event.key.toLowerCase() === 'p' && document.getElementById('gameArea').classList.contains('active')) {
+        if (currentGame.paused) resumeGame(); else pauseGame();
+    }
+});
+
+document.getElementById('gameBoard').addEventListener('keydown', (event) => {
+    const activeCard = event.target.closest('.card-item');
+    if (!activeCard) return;
+    const currentIndex = Number(activeCard.dataset.cardIndex);
+    const cols = currentGame.cols || 4;
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = currentIndex + 1;
+    if (event.key === 'ArrowLeft') nextIndex = currentIndex - 1;
+    if (event.key === 'ArrowDown') nextIndex = currentIndex + cols;
+    if (event.key === 'ArrowUp') nextIndex = currentIndex - cols;
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = currentGame.cards.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (nextIndex < 0 || nextIndex >= currentGame.cards.length) return;
+    const nextCard = document.querySelector(`[data-card-index="${nextIndex}"]`);
+    if (nextCard) nextCard.focus();
+});
+
+loadScopeState();
+applyTheme();
+renderAuthButton();
+renderProfile();
+updateSelectionUI();
+showPage('home');
+document.getElementById('footerYear').textContent = currentYear;
+if (!localStorage.getItem('memory_seenGuide')) {
+    openOverlay('guideOverlay');
+    localStorage.setItem('memory_seenGuide', 'true');
+}
